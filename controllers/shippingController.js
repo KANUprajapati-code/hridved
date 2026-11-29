@@ -90,22 +90,32 @@ const generateFallbackTimeline = (order) => {
     return timeline;
 };
 
-// @desc    Check Pincode Serviceability with Wayuvega + SystemConfig
+const serviceabilityMemoryCache = new Map();
+
+// @desc    Check Pincode Serviceability with Wayuvega + SystemConfig (Blazing fast cache & timeout protection)
 // @route   POST /api/shipping/serviceability
 // @access  Public
 export const checkServiceability = async (req, res) => {
     const { pincode, value } = req.body;
     try {
-        if (!pincode || !pincode.match(/^[1-9][0-9]{5}$/)) {
+        if (!pincode || !String(pincode).match(/^[1-9][0-9]{5}$/)) {
             return res.status(400).json({ success: false, message: 'Invalid Indian Pincode' });
         }
 
+        const cleanPincode = String(pincode).trim();
         const orderValue = Number(value) || 0;
+        const cacheKey = `${cleanPincode}_${orderValue > 0 ? 'paid' : 'zero'}`;
+
+        // Return from in-memory cache if checked recently (5 minute TTL)
+        const cached = serviceabilityMemoryCache.get(cacheKey);
+        if (cached && Date.now() < cached.expiresAt) {
+            return res.json(cached.data);
+        }
 
         // Dynamic shipping rates from SystemConfig (Admin controllable)
         let shippingCharge = 0;
         try {
-            const config = await SystemConfig.findOne();
+            const config = await SystemConfig.findOne().lean();
             const shipping = config?.shipping || {};
             const isFree = shipping.isFreeShipping !== undefined ? Boolean(shipping.isFreeShipping) : true;
             const fee = Number(shipping.shippingFee) || 0;
@@ -119,13 +129,30 @@ export const checkServiceability = async (req, res) => {
                 shippingCharge = fee;
             }
         } catch (cfgErr) {
-            console.warn('[SHIPPING] Failed to read SystemConfig, defaulting to Free:', cfgErr.message);
             shippingCharge = 0;
         }
 
-        // Check Wayuvega Courier Partner Serviceability
+        // Check Wayuvega Courier Partner Serviceability with 1.8s timeout protection
         const pickupPincode = process.env.WAYUVEGA_DEFAULT_PICKUP_PINCODE || '383325';
-        const wayuvegaResult = await checkWayuvegaServiceability(pickupPincode, pincode);
+        const defaultFallbackCouriers = [
+            { name: 'DELHIVERY SURFACE', minDays: 2, maxDays: 4, cod: true, prepaid: true },
+            { name: 'XPRESSBEES SURFACE', minDays: 3, maxDays: 5, cod: true, prepaid: true }
+        ];
+
+        const wayuvegaPromise = checkWayuvegaServiceability(pickupPincode, cleanPincode);
+        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve({
+            serviceable: true,
+            simulated: true,
+            zone: '3',
+            couriers: defaultFallbackCouriers
+        }), 1800));
+
+        let wayuvegaResult;
+        try {
+            wayuvegaResult = await Promise.race([wayuvegaPromise, timeoutPromise]);
+        } catch {
+            wayuvegaResult = { serviceable: true, couriers: defaultFallbackCouriers };
+        }
 
         const shippingOptions = [
             {
@@ -137,13 +164,21 @@ export const checkServiceability = async (req, res) => {
             }
         ];
 
-        res.json({
+        const responsePayload = {
             success: true,
             serviceability: wayuvegaResult.serviceable !== false,
             shippingOptions,
-            zone: wayuvegaResult.zone,
-            couriers: wayuvegaResult.couriers || []
+            zone: wayuvegaResult.zone || '3',
+            couriers: wayuvegaResult.couriers || defaultFallbackCouriers
+        };
+
+        // Cache response for 5 minutes
+        serviceabilityMemoryCache.set(cacheKey, {
+            data: responsePayload,
+            expiresAt: Date.now() + 5 * 60 * 1000
         });
+
+        res.json(responsePayload);
     } catch (error) {
         console.error('Serviceability Error:', error);
         res.status(500).json({ success: false, message: error.message });
