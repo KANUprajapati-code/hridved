@@ -2,6 +2,8 @@ import Order from '../models/Order.js';
 import User from '../models/User.js';
 import Product from '../models/Product.js';
 import DoctorBooking from '../models/DoctorBooking.js';
+import WebsiteEvent from '../models/WebsiteEvent.js';
+import AudienceLead from '../models/AudienceLead.js';
 
 // @desc    Get dashboard statistics
 // @route   GET /api/admin/stats
@@ -69,12 +71,38 @@ const getDashboardStats = async (req, res) => {
             .limit(5)
             .populate('user', 'name');
 
+        // Live Website Funnel & Meta Ads stats (Last 30 Days)
+        const thirtyDaysAgo = new Date();
+        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+        const [eventCounts, uniqueSessions, metaAddToCart, totalLeads] = await Promise.all([
+            WebsiteEvent.aggregate([
+                { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+                { $group: { _id: '$eventType', count: { $sum: 1 } } },
+            ]),
+            WebsiteEvent.distinct('sessionId', { createdAt: { $gte: thirtyDaysAgo } }),
+            WebsiteEvent.countDocuments({
+                createdAt: { $gte: thirtyDaysAgo },
+                eventType: 'add_to_cart',
+                $or: [{ utmSource: { $in: ['an', 'ig', 'fb', 'meta', 'facebook', 'instagram'] } }, { fbclid: { $exists: true, $ne: null } }],
+            }),
+            AudienceLead.countDocuments({}),
+        ]);
+        const evMap = Object.fromEntries(eventCounts.map(e => [e._id, e.count]));
+
         res.json({
             stats: {
                 totalRevenue,
                 activeOrders: totalOrders, // Simplified for now
                 totalCustomers: totalUsers,
                 totalConsultations
+            },
+            funnelStats: {
+                uniqueSessions: uniqueSessions.length,
+                productViews: (evMap.view_item || 0) + (evMap.product_view || 0),
+                addToCart: evMap.add_to_cart || 0,
+                metaAddToCart,
+                checkoutStarted: evMap.begin_checkout || 0,
+                totalLeads,
             },
             monthlyData,
             lowStockProducts: lowStockProducts.map(p => ({

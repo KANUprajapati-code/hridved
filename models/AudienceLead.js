@@ -7,7 +7,8 @@ const audienceLeadSchema = new mongoose.Schema({
     },
     phone: {
         type: String,
-        required: true,
+        required: false,
+        default: '',
         index: true,
     },
     email: {
@@ -19,9 +20,38 @@ const audienceLeadSchema = new mongoose.Schema({
         ref: 'User',
         default: null,
     },
+    sessionId: {
+        type: String,
+        default: '',
+        index: true,
+    },
+    utmSource: {
+        type: String,
+        default: '',
+    },
+    utmMedium: {
+        type: String,
+        default: '',
+    },
+    utmCampaign: {
+        type: String,
+        default: '',
+    },
+    fbclid: {
+        type: String,
+        default: '',
+    },
+    city: {
+        type: String,
+        default: '',
+    },
+    pincode: {
+        type: String,
+        default: '',
+    },
     actionType: {
         type: String,
-        enum: ['whatsapp_click', 'whatsapp_order', 'add_to_cart', 'cart_abandoned', 'otp_lead', 'inquiry'],
+        enum: ['whatsapp_click', 'whatsapp_order', 'add_to_cart', 'buy_now', 'begin_checkout', 'checkout_address', 'cart_abandoned', 'otp_lead', 'inquiry'],
         required: true,
         index: true,
     },

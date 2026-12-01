@@ -1,7 +1,7 @@
 import AudienceLead from '../models/AudienceLead.js';
 import User from '../models/User.js';
 
-// @desc    Track customer activity (Add to Cart, WhatsApp click, etc.)
+// @desc    Track customer activity (Add to Cart, Buy Now, Checkout Address, WhatsApp click, etc.)
 // @route   POST /api/leads/track
 // @access  Public (with optional user context)
 export const trackLead = async (req, res) => {
@@ -14,43 +14,116 @@ export const trackLead = async (req, res) => {
             product,
             cartItems,
             cartTotal,
+            sessionId,
+            utmSource,
+            utmMedium,
+            utmCampaign,
+            fbclid,
+            city,
+            pincode,
         } = req.body;
 
+        const cleanAction = actionType || 'whatsapp_click';
         const effectivePhone = (phone || req.user?.phone || '').toString().replace(/\D/g, '').slice(-10);
-        const effectiveName = customerName || req.user?.name || (effectivePhone ? `Lead ${effectivePhone.slice(-4)}` : 'Guest Visitor');
-        const effectiveEmail = email || req.user?.email || '';
+        const cleanSession = typeof sessionId === 'string' ? sessionId.trim().slice(0, 80) : '';
+        const cleanUtm = typeof utmSource === 'string' ? utmSource.trim().slice(0, 100) : '';
         const userId = req.user?._id || null;
 
-        // If no phone or user, we still want to log anonymous interaction if product exists
-        if (!effectivePhone && !userId) {
-            return res.status(200).json({ success: true, message: 'Unauthenticated interaction recorded' });
-        }
+        const sourceLabel = cleanUtm
+            ? (['an', 'ig', 'fb', 'meta', 'facebook', 'instagram'].includes(cleanUtm.toLowerCase()) ? 'Meta Ad Visitor' : `${cleanUtm} Visitor`)
+            : 'Guest Visitor';
+        const effectiveName = customerName || req.user?.name || (effectivePhone ? `Lead ${effectivePhone.slice(-4)}` : sourceLabel);
+        const effectiveEmail = email || req.user?.email || '';
 
-        // Avoid duplicate log if same action + product within last 5 minutes
-        const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-        const existingRecent = await AudienceLead.findOne({
-            phone: effectivePhone,
-            actionType: actionType || 'whatsapp_click',
-            createdAt: { $gte: fiveMinutesAgo },
-            ...(product?.productId ? { 'product.productId': product.productId } : {})
-        });
-
-        if (existingRecent) {
-            // Update timestamp & return
-            existingRecent.updatedAt = new Date();
-            await existingRecent.save();
-            return res.status(200).json({ success: true, leadId: existingRecent._id });
-        }
-
-        const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
+        const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').toString().split(',')[0].trim();
         const userAgent = req.headers['user-agent'] || '';
+
+        // Allow recording anonymous add_to_cart / buy_now / begin_checkout / checkout_address events too
+        if (!effectivePhone && !userId && !cleanSession && !product?.name && !(cartItems?.length > 0)) {
+            return res.status(200).json({ success: true, message: 'Empty interaction skipped' });
+        }
+
+        const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+        const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+
+        // 1. If phone is now available and this session previously had an anonymous lead, upgrade that lead with Name & Phone!
+        if (effectivePhone && cleanSession) {
+            const anonSessionLead = await AudienceLead.findOne({
+                sessionId: cleanSession,
+                $or: [{ phone: '' }, { phone: { $exists: false } }],
+                createdAt: { $gte: oneHourAgo },
+            }).sort({ createdAt: -1 });
+
+            if (anonSessionLead) {
+                anonSessionLead.customerName = effectiveName;
+                anonSessionLead.phone = effectivePhone;
+                if (effectiveEmail) anonSessionLead.email = effectiveEmail;
+                if (userId) anonSessionLead.user = userId;
+                if (city) anonSessionLead.city = String(city).slice(0, 80);
+                if (pincode) anonSessionLead.pincode = String(pincode).slice(0, 10);
+                if (cartItems && cartItems.length > 0) anonSessionLead.cartItems = cartItems;
+                if (cartTotal) anonSessionLead.cartTotal = cartTotal;
+                anonSessionLead.actionType = cleanAction;
+                anonSessionLead.notes.push({
+                    text: `Customer details captured (${cleanAction}): ${effectiveName} (+91 ${effectivePhone})`,
+                    addedBy: 'System',
+                    createdAt: new Date(),
+                });
+                await anonSessionLead.save();
+                return res.status(200).json({ success: true, leadId: anonSessionLead._id, upgraded: true });
+            }
+        }
+
+        // 2. Deduplicate recent leads within 10 minutes
+        let dedupeQuery = null;
+        if (effectivePhone) {
+            dedupeQuery = {
+                phone: effectivePhone,
+                actionType: cleanAction,
+                createdAt: { $gte: tenMinutesAgo },
+                ...(product?.productId ? { 'product.productId': product.productId } : {}),
+            };
+        } else if (cleanSession) {
+            dedupeQuery = {
+                sessionId: cleanSession,
+                actionType: cleanAction,
+                createdAt: { $gte: tenMinutesAgo },
+                ...(product?.productId ? { 'product.productId': product.productId } : {}),
+            };
+        } else if (ip) {
+            dedupeQuery = {
+                ipAddress: ip,
+                phone: '',
+                actionType: cleanAction,
+                createdAt: { $gte: tenMinutesAgo },
+                ...(product?.productId ? { 'product.productId': product.productId } : {}),
+            };
+        }
+
+        if (dedupeQuery) {
+            const existingRecent = await AudienceLead.findOne(dedupeQuery);
+            if (existingRecent) {
+                existingRecent.updatedAt = new Date();
+                if (cartTotal && cartTotal > existingRecent.cartTotal) existingRecent.cartTotal = cartTotal;
+                if (cartItems && cartItems.length > 0) existingRecent.cartItems = cartItems;
+                await existingRecent.save();
+                return res.status(200).json({ success: true, leadId: existingRecent._id });
+            }
+        }
 
         const lead = await AudienceLead.create({
             customerName: effectiveName,
             phone: effectivePhone,
             email: effectiveEmail,
             user: userId,
-            actionType: actionType || 'whatsapp_click',
+            sessionId: cleanSession,
+            utmSource: cleanUtm,
+            utmMedium: typeof utmMedium === 'string' ? utmMedium.trim().slice(0, 100) : '',
+            utmCampaign: typeof utmCampaign === 'string' ? utmCampaign.trim().slice(0, 100) : '',
+            fbclid: typeof fbclid === 'string' ? fbclid.trim().slice(0, 150) : '',
+            city: typeof city === 'string' ? city.trim().slice(0, 80) : '',
+            pincode: typeof pincode === 'string' ? pincode.trim().slice(0, 10) : '',
+            actionType: cleanAction,
             product: product || {},
             cartItems: cartItems || [],
             cartTotal: cartTotal || (product?.price || 0),
@@ -58,7 +131,7 @@ export const trackLead = async (req, res) => {
             ipAddress: ip,
             userAgent: userAgent,
             notes: [{
-                text: `Action captured: ${actionType || 'whatsapp_click'} on ${product?.name || 'cart'}`,
+                text: `Action captured: ${cleanAction} on ${product?.name || 'cart'}${cleanUtm ? ` (Source: ${cleanUtm})` : ''}`,
                 addedBy: 'System',
                 createdAt: new Date(),
             }]
@@ -99,7 +172,11 @@ export const getLeadsAdmin = async (req, res) => {
         }
 
         if (actionType && actionType !== 'all') {
-            query.actionType = actionType;
+            if (actionType === 'add_to_cart') {
+                query.actionType = { $in: ['add_to_cart', 'buy_now', 'begin_checkout', 'checkout_address', 'cart_abandoned'] };
+            } else {
+                query.actionType = actionType;
+            }
         }
 
         if (status && status !== 'all') {
@@ -131,7 +208,7 @@ export const getLeadsAdmin = async (req, res) => {
             AudienceLead.countDocuments({}),
             AudienceLead.countDocuments({ actionType: 'whatsapp_click' }),
             AudienceLead.countDocuments({ actionType: 'whatsapp_order' }),
-            AudienceLead.countDocuments({ actionType: { $in: ['add_to_cart', 'cart_abandoned'] } }),
+            AudienceLead.countDocuments({ actionType: { $in: ['add_to_cart', 'buy_now', 'begin_checkout', 'checkout_address', 'cart_abandoned'] } }),
             AudienceLead.countDocuments({ followUpStatus: 'Converted' }),
             AudienceLead.countDocuments({ followUpStatus: 'New' }),
         ]);

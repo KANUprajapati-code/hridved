@@ -26,7 +26,10 @@ const websiteEventSchema = new mongoose.Schema({
       'order_tracking_lookup',
       'assistant_open',
       'assistant_query',
-      'assistant_escalate'
+      'assistant_escalate',
+      'offer_modal_view',
+      'otp_send',
+      'otp_verify'
     ], 
     required: true 
   },

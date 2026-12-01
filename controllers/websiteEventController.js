@@ -83,15 +83,85 @@ export const collectWebsiteEvent = asyncHandler(async (req, res) => {
 export const getWebsiteEventSummary = asyncHandler(async (req, res) => {
   const from = new Date();
   from.setDate(from.getDate() - Math.min(Math.max(Number(req.query.days) || 30, 1), 90));
-  const [counts, sessions] = await Promise.all([
+
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+
+  const [counts, todayCounts, sessions, todaySessions, sourceRows, recentActivity, topAddedProducts] = await Promise.all([
     WebsiteEvent.aggregate([
       { $match: { createdAt: { $gte: from } } },
       { $group: { _id: '$eventType', count: { $sum: 1 } } },
     ]),
+    WebsiteEvent.aggregate([
+      { $match: { createdAt: { $gte: startOfToday } } },
+      { $group: { _id: '$eventType', count: { $sum: 1 } } },
+    ]),
     WebsiteEvent.distinct('sessionId', { createdAt: { $gte: from } }),
+    WebsiteEvent.distinct('sessionId', { createdAt: { $gte: startOfToday } }),
+    WebsiteEvent.aggregate([
+      { $match: { createdAt: { $gte: from } } },
+      {
+        $group: {
+          _id: { $ifNull: ['$utmSource', 'direct'] },
+          sessions: { $addToSet: '$sessionId' },
+          addToCart: { $sum: { $cond: [{ $eq: ['$eventType', 'add_to_cart'] }, 1, 0] } },
+          checkoutStarted: { $sum: { $cond: [{ $eq: ['$eventType', 'begin_checkout'] }, 1, 0] } },
+          purchases: { $sum: { $cond: [{ $in: ['$eventType', ['purchase', 'order_created']] }, 1, 0] } },
+          productViews: { $sum: { $cond: [{ $in: ['$eventType', ['view_item', 'product_view']] }, 1, 0] } },
+        },
+      },
+      {
+        $project: {
+          source: '$_id',
+          visits: { $size: '$sessions' },
+          productViews: 1,
+          addToCart: 1,
+          checkoutStarted: 1,
+          purchases: 1,
+        },
+      },
+      { $sort: { visits: -1 } },
+      { $limit: 10 },
+    ]),
+    WebsiteEvent.find({
+      createdAt: { $gte: from },
+      eventType: { $in: ['add_to_cart', 'begin_checkout', 'add_shipping_info', 'add_payment_info', 'order_created', 'purchase'] },
+    })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .populate('productId', 'name price image')
+      .lean(),
+    WebsiteEvent.aggregate([
+      { $match: { createdAt: { $gte: from }, eventType: 'add_to_cart', productId: { $exists: true, $ne: null } } },
+      { $group: { _id: '$productId', addToCartCount: { $sum: 1 }, sessions: { $addToSet: '$sessionId' } } },
+      { $sort: { addToCartCount: -1 } },
+      { $limit: 6 },
+      {
+        $lookup: {
+          from: 'products',
+          localField: '_id',
+          foreignField: '_id',
+          as: 'product',
+        },
+      },
+      { $unwind: { path: '$product', preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          productId: '$_id',
+          name: { $ifNull: ['$product.name', 'Ayurvedic Product'] },
+          price: { $ifNull: ['$product.price', 0] },
+          image: '$product.image',
+          addToCartCount: 1,
+          uniqueShoppers: { $size: '$sessions' },
+        },
+      },
+    ]),
   ]);
+
   const byType = Object.fromEntries(counts.map(row => [row._id, row.count]));
+  const todayByType = Object.fromEntries(todayCounts.map(row => [row._id, row.count]));
   const ordersCompleted = (byType.purchase || 0) || (byType.order_created || 0);
+
   res.json({
     days: Math.round((Date.now() - from.getTime()) / 86400000),
     uniqueSessions: sessions.length,
@@ -107,5 +177,26 @@ export const getWebsiteEventSummary = asyncHandler(async (req, res) => {
     consultationClicks: byType.consultation_click || 0,
     whatsappClicks: byType.whatsapp_click || 0,
     conversionRate: sessions.length ? Number((ordersCompleted / sessions.length * 100).toFixed(2)) : 0,
+    today: {
+      uniqueSessions: todaySessions.length,
+      pageViews: todayByType.page_view || 0,
+      productViews: (todayByType.product_view || 0) + (todayByType.view_item || 0),
+      addToCart: todayByType.add_to_cart || 0,
+      checkoutStarted: todayByType.begin_checkout || 0,
+      ordersCreated: todayByType.order_created || 0,
+    },
+    sourceBreakdown: sourceRows,
+    topAddedProducts,
+    recentActivity: recentActivity.map(ev => ({
+      _id: ev._id,
+      eventType: ev.eventType,
+      sessionId: ev.sessionId ? ev.sessionId.slice(0, 10) : '',
+      path: ev.path,
+      utmSource: ev.utmSource || 'Direct',
+      hasFbclid: Boolean(ev.fbclid),
+      productName: ev.productId?.name || '',
+      productPrice: ev.productId?.price || 0,
+      createdAt: ev.createdAt,
+    })),
   });
 });

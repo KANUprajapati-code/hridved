@@ -239,6 +239,20 @@ export const createCheckoutOrder = async (req, res) => {
 
         const createdOrder = await order.save();
 
+        // Mark matching AudienceLead as Converted asynchronously so Admin Leads stay in sync
+        import('../models/AudienceLead.js').then(({ default: AudienceLead }) => {
+            const cleanOrderPhone = (resolvedAddress?.mobileNumber || '').toString().replace(/\D/g, '').slice(-10);
+            if (cleanOrderPhone) {
+                AudienceLead.updateMany(
+                    { phone: cleanOrderPhone, followUpStatus: { $ne: 'Converted' } },
+                    {
+                        $set: { followUpStatus: 'Converted', lastContactedAt: new Date() },
+                        $push: { notes: { text: `Placed Order #${createdOrder._id.toString().slice(-8).toUpperCase()} (${paymentMethod})`, addedBy: 'System', createdAt: new Date() } },
+                    }
+                ).catch(() => {});
+            }
+        }).catch(() => {});
+
         // Note: Courier / Waybill generation is intentionally NOT performed on draft checkout creation.
         // For Online Payments (Razorpay), courier booking is triggered ONLY after payment is captured & verified.
         // This prevents phantom/auto-generated couriers when users drop off, close the tab, or abandon checkout.
