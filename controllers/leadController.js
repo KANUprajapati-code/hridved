@@ -189,29 +189,36 @@ export const getLeadsAdmin = async (req, res) => {
             if (endDate) query.createdAt.$lte = new Date(endDate);
         }
 
-        const totalLeads = await AudienceLead.countDocuments(query);
-        const leads = await AudienceLead.find(query)
-            .populate('user', 'name email phone avatar')
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(limit);
-
-        // Calculate summary analytics across all leads
-        const [
-            allCount,
-            whatsappClicksCount,
-            whatsappOrdersCount,
-            cartAbandonedCount,
-            convertedCount,
-            newCount,
-        ] = await Promise.all([
-            AudienceLead.countDocuments({}),
-            AudienceLead.countDocuments({ actionType: 'whatsapp_click' }),
-            AudienceLead.countDocuments({ actionType: 'whatsapp_order' }),
-            AudienceLead.countDocuments({ actionType: { $in: ['add_to_cart', 'buy_now', 'begin_checkout', 'checkout_address', 'cart_abandoned'] } }),
-            AudienceLead.countDocuments({ followUpStatus: 'Converted' }),
-            AudienceLead.countDocuments({ followUpStatus: 'New' }),
+        const [totalLeads, leads, statsAgg] = await Promise.all([
+            AudienceLead.countDocuments(query),
+            AudienceLead.find(query)
+                .populate('user', 'name email phone avatar')
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            AudienceLead.aggregate([
+                {
+                    $group: {
+                        _id: null,
+                        allCount: { $sum: 1 },
+                        whatsappClicksCount: { $sum: { $cond: [{ $eq: ['$actionType', 'whatsapp_click'] }, 1, 0] } },
+                        whatsappOrdersCount: { $sum: { $cond: [{ $eq: ['$actionType', 'whatsapp_order'] }, 1, 0] } },
+                        cartAbandonedCount: { $sum: { $cond: [{ $in: ['$actionType', ['add_to_cart', 'buy_now', 'begin_checkout', 'checkout_address', 'cart_abandoned']] }, 1, 0] } },
+                        convertedCount: { $sum: { $cond: [{ $eq: ['$followUpStatus', 'Converted'] }, 1, 0] } },
+                        newCount: { $sum: { $cond: [{ $eq: ['$followUpStatus', 'New'] }, 1, 0] } },
+                    },
+                },
+            ]),
         ]);
+
+        const s = statsAgg[0] || {};
+        const allCount = s.allCount || 0;
+        const whatsappClicksCount = s.whatsappClicksCount || 0;
+        const whatsappOrdersCount = s.whatsappOrdersCount || 0;
+        const cartAbandonedCount = s.cartAbandonedCount || 0;
+        const convertedCount = s.convertedCount || 0;
+        const newCount = s.newCount || 0;
 
         const conversionRate = allCount > 0 ? ((convertedCount / allCount) * 100).toFixed(1) : 0;
 

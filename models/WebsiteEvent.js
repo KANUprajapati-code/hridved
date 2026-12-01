@@ -49,5 +49,7 @@ const websiteEventSchema = new mongoose.Schema({
 websiteEventSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 });
 websiteEventSchema.index({ sessionId: 1, createdAt: -1 });
 websiteEventSchema.index({ eventType: 1, orderId: 1 });
+websiteEventSchema.index({ createdAt: -1, eventType: 1 });
+websiteEventSchema.index({ createdAt: -1, utmSource: 1 });
 
 export default mongoose.model('WebsiteEvent', websiteEventSchema);

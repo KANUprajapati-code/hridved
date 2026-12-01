@@ -80,14 +80,22 @@ export const collectWebsiteEvent = asyncHandler(async (req, res) => {
   return res.status(202).json({ success: true });
 });
 
+let summaryCache = { key: '', data: null, expiresAt: 0 };
+
 export const getWebsiteEventSummary = asyncHandler(async (req, res) => {
+  const daysNum = Math.min(Math.max(Number(req.query.days) || 30, 1), 90);
+  const cacheKey = String(daysNum);
+  if (!req.query.refresh && summaryCache.key === cacheKey && summaryCache.data && Date.now() < summaryCache.expiresAt) {
+    return res.json(summaryCache.data);
+  }
+
   const from = new Date();
-  from.setDate(from.getDate() - Math.min(Math.max(Number(req.query.days) || 30, 1), 90));
+  from.setDate(from.getDate() - daysNum);
 
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
-  const [counts, todayCounts, sessions, todaySessions, sourceRows, recentActivity, topAddedProducts] = await Promise.all([
+  const [counts, todayCounts, sessionCountAgg, todaySessionCountAgg, sourceRows, recentActivity, topAddedProducts] = await Promise.all([
     WebsiteEvent.aggregate([
       { $match: { createdAt: { $gte: from } } },
       { $group: { _id: '$eventType', count: { $sum: 1 } } },
@@ -96,8 +104,16 @@ export const getWebsiteEventSummary = asyncHandler(async (req, res) => {
       { $match: { createdAt: { $gte: startOfToday } } },
       { $group: { _id: '$eventType', count: { $sum: 1 } } },
     ]),
-    WebsiteEvent.distinct('sessionId', { createdAt: { $gte: from } }),
-    WebsiteEvent.distinct('sessionId', { createdAt: { $gte: startOfToday } }),
+    WebsiteEvent.aggregate([
+      { $match: { createdAt: { $gte: from } } },
+      { $group: { _id: '$sessionId' } },
+      { $count: 'count' },
+    ]),
+    WebsiteEvent.aggregate([
+      { $match: { createdAt: { $gte: startOfToday } } },
+      { $group: { _id: '$sessionId' } },
+      { $count: 'count' },
+    ]),
     WebsiteEvent.aggregate([
       { $match: { createdAt: { $gte: from } } },
       {
@@ -158,13 +174,15 @@ export const getWebsiteEventSummary = asyncHandler(async (req, res) => {
     ]),
   ]);
 
+  const totalSessions = sessionCountAgg[0]?.count || 0;
+  const totalTodaySessions = todaySessionCountAgg[0]?.count || 0;
   const byType = Object.fromEntries(counts.map(row => [row._id, row.count]));
   const todayByType = Object.fromEntries(todayCounts.map(row => [row._id, row.count]));
   const ordersCompleted = (byType.purchase || 0) || (byType.order_created || 0);
 
-  res.json({
+  const payload = {
     days: Math.round((Date.now() - from.getTime()) / 86400000),
-    uniqueSessions: sessions.length,
+    uniqueSessions: totalSessions,
     pageViews: byType.page_view || 0,
     productViews: (byType.product_view || 0) + (byType.view_item || 0),
     searches: byType.search || 0,
@@ -176,9 +194,9 @@ export const getWebsiteEventSummary = asyncHandler(async (req, res) => {
     purchases: byType.purchase || 0,
     consultationClicks: byType.consultation_click || 0,
     whatsappClicks: byType.whatsapp_click || 0,
-    conversionRate: sessions.length ? Number((ordersCompleted / sessions.length * 100).toFixed(2)) : 0,
+    conversionRate: totalSessions ? Number((ordersCompleted / totalSessions * 100).toFixed(2)) : 0,
     today: {
-      uniqueSessions: todaySessions.length,
+      uniqueSessions: totalTodaySessions,
       pageViews: todayByType.page_view || 0,
       productViews: (todayByType.product_view || 0) + (todayByType.view_item || 0),
       addToCart: todayByType.add_to_cart || 0,
@@ -198,5 +216,8 @@ export const getWebsiteEventSummary = asyncHandler(async (req, res) => {
       productPrice: ev.productId?.price || 0,
       createdAt: ev.createdAt,
     })),
-  });
+  };
+
+  summaryCache = { key: cacheKey, data: payload, expiresAt: Date.now() + 30 * 1000 };
+  res.json(payload);
 });
