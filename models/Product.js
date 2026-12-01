@@ -3,11 +3,15 @@ import mongoose from 'mongoose';
 
 const reviewSchema = mongoose.Schema({
     name: { type: String, required: true },
-    rating: { type: Number, required: true },
+    location: { type: String, default: '' },
+    rating: { type: Number, required: true, min: 1, max: 5 },
     comment: { type: String, required: true },
+    isVerified: { type: Boolean, default: true },
+    isAdminAdded: { type: Boolean, default: false },
+    reviewDate: { type: Date },
     user: {
         type: mongoose.Schema.Types.ObjectId,
-        required: true,
+        required: false,
         ref: 'User',
     },
 }, {
@@ -145,6 +149,11 @@ const productSchema = mongoose.Schema({
         type: Number,
         required: true,
         default: 0,
+    },
+    monthlySoldCount: {
+        type: Number,
+        default: 0,
+        min: 0,
     },
     isBestseller: {
         type: Boolean,

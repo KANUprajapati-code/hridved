@@ -98,7 +98,7 @@ const getProducts = async (req, res) => {
     const [count, products] = await Promise.all([
         Product.countDocuments(keyword),
         Product.find(keyword)
-            .select('name price mrp image isBestseller countInStock rating numReviews category concern concerns isFeatured displayOrder packSize sku variants')
+            .select('name price mrp image isBestseller countInStock rating numReviews monthlySoldCount category concern concerns isFeatured displayOrder packSize sku variants')
             .sort(sort)
             .limit(pageSize)
             .skip(pageSize * (page - 1))
@@ -189,6 +189,7 @@ const updateProduct = async (req, res) => {
         isBestseller,
         isFeatured,
         displayOrder,
+        monthlySoldCount,
         brand,
         ingredients,
         keyIngredients,
@@ -227,6 +228,9 @@ const updateProduct = async (req, res) => {
         if (displayOrder !== undefined && displayOrder !== '') {
             product.displayOrder = Math.max(1, Number(displayOrder) || 999);
         }
+        if (monthlySoldCount !== undefined && monthlySoldCount !== '') {
+            product.monthlySoldCount = Math.max(0, Number(monthlySoldCount) || 0);
+        }
         if (brand !== undefined) product.brand = brand;
         if (ingredients !== undefined) product.ingredients = ingredients;
         if (keyIngredients !== undefined) product.keyIngredients = keyIngredients;
@@ -252,17 +256,27 @@ const updateProduct = async (req, res) => {
     }
 };
 
+const recalculateProductRating = (product) => {
+    product.numReviews = product.reviews.length;
+    if (product.numReviews === 0) {
+        product.rating = 0;
+    } else {
+        const avg = product.reviews.reduce((acc, item) => (Number(item.rating) || 0) + acc, 0) / product.numReviews;
+        product.rating = Math.round(avg * 10) / 10;
+    }
+};
+
 // @desc    Create new review
 // @route   POST /api/products/:id/reviews
 // @access  Private
 const createProductReview = async (req, res) => {
-    const { rating, comment } = req.body;
+    const { rating, comment, location } = req.body;
 
     const product = await Product.findById(req.params.id);
 
     if (product) {
         const alreadyReviewed = product.reviews.find(
-            (r) => r.user.toString() === req.user._id.toString()
+            (r) => r.user && r.user.toString() === req.user._id.toString()
         );
 
         if (alreadyReviewed) {
@@ -270,18 +284,20 @@ const createProductReview = async (req, res) => {
             throw new Error('Product already reviewed');
         }
 
+        const clampedRating = Math.min(5, Math.max(1, Number(rating) || 5));
         const review = {
-            name: req.user.name,
-            rating: Number(rating),
-            comment,
+            name: req.user.name || 'Hridved Customer',
+            location: location ? String(location).trim() : '',
+            rating: clampedRating,
+            comment: String(comment || '').trim(),
+            isVerified: true,
+            isAdminAdded: false,
+            reviewDate: new Date(),
             user: req.user._id,
         };
 
         product.reviews.push(review);
-        product.numReviews = product.reviews.length;
-        product.rating =
-            product.reviews.reduce((acc, item) => item.rating + acc, 0) /
-            product.reviews.length;
+        recalculateProductRating(product);
 
         await product.save();
         res.status(201).json({ message: 'Review added' });
@@ -289,6 +305,94 @@ const createProductReview = async (req, res) => {
         res.status(404);
         throw new Error('Product not found');
     }
+};
+
+// @desc    Get all products with reviews for Admin Reviews Manager
+// @route   GET /api/products/admin/reviews
+// @access  Private/Admin
+const getAllProductsReviewsAdmin = async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const products = await Product.find({})
+        .select('name image category rating numReviews monthlySoldCount displayOrder reviews')
+        .sort({ displayOrder: 1, createdAt: -1 })
+        .lean();
+    res.json({ products });
+};
+
+// @desc    Admin add curated/dummy customer review to a product
+// @route   POST /api/products/:id/reviews/admin
+// @access  Private/Admin
+const addAdminProductReview = async (req, res) => {
+    const { name, rating, comment, location, reviewDate, isVerified } = req.body;
+
+    if (!name || !String(name).trim()) {
+        res.status(400);
+        throw new Error('Reviewer name is required');
+    }
+    if (!comment || !String(comment).trim()) {
+        res.status(400);
+        throw new Error('Review comment is required');
+    }
+
+    const product = await Product.findById(req.params.id);
+    if (!product) {
+        res.status(404);
+        throw new Error('Product not found');
+    }
+
+    const parsedDate = reviewDate ? new Date(reviewDate) : new Date();
+    const safeDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+
+    product.reviews.push({
+        name: String(name).trim(),
+        location: location ? String(location).trim() : '',
+        rating: Math.min(5, Math.max(1, Number(rating) || 5)),
+        comment: String(comment).trim(),
+        isVerified: isVerified !== false,
+        isAdminAdded: true,
+        reviewDate: safeDate,
+    });
+
+    recalculateProductRating(product);
+    await product.save();
+
+    res.status(201).json({
+        message: 'Review added successfully',
+        reviews: product.reviews,
+        rating: product.rating,
+        numReviews: product.numReviews,
+    });
+};
+
+// @desc    Admin delete a review from a product
+// @route   DELETE /api/products/:id/reviews/:reviewId
+// @access  Private/Admin
+const deleteAdminProductReview = async (req, res) => {
+    const product = await Product.findById(req.params.id);
+    if (!product) {
+        res.status(404);
+        throw new Error('Product not found');
+    }
+
+    const initialLen = product.reviews.length;
+    product.reviews = product.reviews.filter(
+        (rev) => rev._id.toString() !== req.params.reviewId
+    );
+
+    if (product.reviews.length === initialLen) {
+        res.status(404);
+        throw new Error('Review not found');
+    }
+
+    recalculateProductRating(product);
+    await product.save();
+
+    res.json({
+        message: 'Review deleted successfully',
+        reviews: product.reviews,
+        rating: product.rating,
+        numReviews: product.numReviews,
+    });
 };
 
 // @desc    Get autocomplete search suggestions
@@ -383,5 +487,8 @@ export {
     updateProduct,
     reorderProducts,
     createProductReview,
+    getAllProductsReviewsAdmin,
+    addAdminProductReview,
+    deleteAdminProductReview,
     getSearchSuggestions,
 };
