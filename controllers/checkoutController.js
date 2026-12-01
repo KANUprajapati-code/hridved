@@ -118,26 +118,37 @@ export const createCheckoutOrder = async (req, res) => {
             });
         }
 
-        // 3. Resolve and sanitize Order Items to ensure valid ObjectIds for Product schema
+        // 3. Batch-resolve Order Items in a single DB query for faster checkout creation
         const Product = (await import('../models/Product.js')).default;
+        const validIds = [...new Set(
+            orderItems
+                .map((it) => it.product || it._id)
+                .filter((id) => id && mongoose.Types.ObjectId.isValid(id))
+                .map((id) => id.toString())
+        )];
+
+        const fetchedProducts = validIds.length > 0
+            ? await Product.find({ _id: { $in: validIds } }).select('name image price weight gst countInStock').lean()
+            : [];
+        const productById = new Map(fetchedProducts.map((p) => [p._id.toString(), p]));
+
+        let fallbackProduct = fetchedProducts[0] || null;
         const cleanOrderItems = [];
 
         for (const item of orderItems) {
-            let pId = item.product || item._id;
-            let productDoc = null;
-
-            if (pId && mongoose.Types.ObjectId.isValid(pId)) {
-                productDoc = await Product.findById(pId);
-            }
+            const pId = (item.product || item._id || '').toString();
+            let productDoc = pId ? productById.get(pId) : null;
 
             if (!productDoc && item.name) {
                 const cleanName = item.name.split('(')[0].trim();
-                productDoc = await Product.findOne({ name: new RegExp(cleanName, 'i') });
+                productDoc = await Product.findOne({ name: new RegExp(cleanName, 'i') }).select('name image price weight gst countInStock').lean();
             }
 
             if (!productDoc) {
-                // Catalog fallback to ensure schema validity
-                productDoc = await Product.findOne();
+                if (!fallbackProduct) {
+                    fallbackProduct = await Product.findOne().select('name image price weight gst countInStock').lean();
+                }
+                productDoc = fallbackProduct;
             }
 
             cleanOrderItems.push({
@@ -152,7 +163,7 @@ export const createCheckoutOrder = async (req, res) => {
 
         // 4. Server-Side Inventory & Stock Validation (Soft check / Non-blocking if fallback)
         try {
-            const { validateOrderStock, deductOrderStock } = await import('../utils/inventoryService.js');
+            const { validateOrderStock } = await import('../utils/inventoryService.js');
             const stockValidation = await validateOrderStock(cleanOrderItems);
             if (!stockValidation.valid) {
                 return res.status(400).json({ success: false, message: stockValidation.message });
@@ -161,14 +172,19 @@ export const createCheckoutOrder = async (req, res) => {
             console.warn('[CHECKOUT] Stock validation warning:', stockErr.message);
         }
 
-        // 5. Calculate tax based on product-specific GST rates
+        // 5. Calculate tax based on batched product-specific GST rates
         let calculatedTaxPrice = 0;
-        const productIds = cleanOrderItems.map(item => item.product).filter(Boolean);
-        const products = productIds.length > 0 ? await Product.find({ _id: { $in: productIds } }) : [];
+        const missingTaxIds = cleanOrderItems
+            .map((item) => item.product?.toString())
+            .filter((id) => id && !productById.has(id));
+        if (missingTaxIds.length > 0) {
+            const extraProducts = await Product.find({ _id: { $in: missingTaxIds } }).select('gst').lean();
+            extraProducts.forEach((p) => productById.set(p._id.toString(), p));
+        }
 
-        cleanOrderItems.forEach(item => {
-            const product = products.find(p => p._id.toString() === item.product?.toString());
-            const gstRate = product ? (product.gst / 100) : 0;
+        cleanOrderItems.forEach((item) => {
+            const product = productById.get(item.product?.toString());
+            const gstRate = product ? ((product.gst || 0) / 100) : 0;
             calculatedTaxPrice += item.price * item.qty * gstRate;
         });
         calculatedTaxPrice = Math.round(calculatedTaxPrice * 100) / 100;
