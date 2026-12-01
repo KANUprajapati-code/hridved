@@ -154,6 +154,11 @@ const productSchema = mongoose.Schema({
         type: Boolean,
         default: false,
     },
+    displayOrder: {
+        type: Number,
+        default: 999,
+        index: true,
+    },
     gst: {
         type: Number,
         required: true,
@@ -178,6 +183,7 @@ productSchema.index({ sku: 1 });
 productSchema.index({ name: 'text', description: 'text', ingredients: 'text', sku: 'text' });
 productSchema.index({ price: 1 });
 productSchema.index({ createdAt: -1 });
+productSchema.index({ displayOrder: 1, createdAt: -1 });
 productSchema.index({ isFeatured: 1 });
 productSchema.index({ isBestseller: 1 });
 

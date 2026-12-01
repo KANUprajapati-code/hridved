@@ -5,6 +5,7 @@ import {
     getProductById,
     createProduct,
     updateProduct,
+    reorderProducts,
     deleteProduct,
     createProductReview,
     getSearchSuggestions,
@@ -16,6 +17,8 @@ const router = express.Router();
 router.route('/')
     .get(getProducts)
     .post(protect, admin, createProduct);
+
+router.put('/reorder', protect, admin, reorderProducts);
 
 router.get('/search/suggestions', getSearchSuggestions);
 

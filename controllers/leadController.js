@@ -104,6 +104,10 @@ export const trackLead = async (req, res) => {
             const existingRecent = await AudienceLead.findOne(dedupeQuery);
             if (existingRecent) {
                 existingRecent.updatedAt = new Date();
+                if (customerName) existingRecent.customerName = customerName;
+                if (effectiveEmail) existingRecent.email = effectiveEmail;
+                if (city) existingRecent.city = String(city).slice(0, 80);
+                if (pincode) existingRecent.pincode = String(pincode).slice(0, 10);
                 if (cartTotal && cartTotal > existingRecent.cartTotal) existingRecent.cartTotal = cartTotal;
                 if (cartItems && cartItems.length > 0) existingRecent.cartItems = cartItems;
                 await existingRecent.save();

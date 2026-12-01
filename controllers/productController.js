@@ -79,7 +79,7 @@ const getProducts = async (req, res) => {
 
     const keyword = andConditions.length > 0 ? { $and: andConditions } : {};
 
-    // Sorting
+    // Sorting: default & 'featured' respect Admin displayOrder (1, 2, 3...)
     let sort = {};
     if (req.query.sort === 'price-asc') {
         sort = { price: 1 };
@@ -90,23 +90,27 @@ const getProducts = async (req, res) => {
     } else if (req.query.sort === 'rating') {
         sort = { rating: -1 };
     } else if (req.query.sort === 'featured') {
-        sort = { isFeatured: -1, isBestseller: -1, createdAt: -1 };
+        sort = { displayOrder: 1, isFeatured: -1, isBestseller: -1, createdAt: -1 };
     } else {
-        sort = { createdAt: -1 };
+        sort = { displayOrder: 1, createdAt: -1 };
     }
 
     const [count, products] = await Promise.all([
         Product.countDocuments(keyword),
         Product.find(keyword)
-            .select('name price mrp image isBestseller countInStock rating numReviews category concern concerns isFeatured packSize sku variants')
+            .select('name price mrp image isBestseller countInStock rating numReviews category concern concerns isFeatured displayOrder packSize sku variants')
             .sort(sort)
             .limit(pageSize)
             .skip(pageSize * (page - 1))
             .lean()
     ]);
 
-    // Edge CDN & browser caching: Ultra-fast repeat loads & instant CDN caching
-    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+    if (req.query.noCache === 'true') {
+        res.setHeader('Cache-Control', 'no-store');
+    } else {
+        // Edge CDN & browser caching: Ultra-fast repeat loads & quick propagation of reorders
+        res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+    }
 
     res.json({ products, page, pages: Math.ceil(count / pageSize), count });
 };
@@ -184,6 +188,7 @@ const updateProduct = async (req, res) => {
         countInStock,
         isBestseller,
         isFeatured,
+        displayOrder,
         brand,
         ingredients,
         keyIngredients,
@@ -219,6 +224,9 @@ const updateProduct = async (req, res) => {
         if (countInStock !== undefined) product.countInStock = countInStock;
         if (isBestseller !== undefined) product.isBestseller = isBestseller;
         if (isFeatured !== undefined) product.isFeatured = isFeatured;
+        if (displayOrder !== undefined && displayOrder !== '') {
+            product.displayOrder = Math.max(1, Number(displayOrder) || 999);
+        }
         if (brand !== undefined) product.brand = brand;
         if (ingredients !== undefined) product.ingredients = ingredients;
         if (keyIngredients !== undefined) product.keyIngredients = keyIngredients;
@@ -342,12 +350,38 @@ const getSearchSuggestions = async (req, res) => {
     });
 };
 
+// @desc    Bulk update product display order (1, 2, 3...)
+// @route   PUT /api/products/reorder
+// @access  Private/Admin
+const reorderProducts = async (req, res) => {
+    const { orders } = req.body;
+    if (!Array.isArray(orders) || orders.length === 0) {
+        return res.status(400).json({ message: 'Invalid product order payload' });
+    }
+
+    const bulkOps = orders
+        .filter((item) => item && item.id)
+        .map((item) => ({
+            updateOne: {
+                filter: { _id: item.id },
+                update: { $set: { displayOrder: Math.max(1, Number(item.displayOrder) || 999) } },
+            },
+        }));
+
+    if (bulkOps.length > 0) {
+        await Product.bulkWrite(bulkOps);
+    }
+
+    res.json({ success: true, updated: bulkOps.length });
+};
+
 export {
     getProducts,
     getProductById,
     deleteProduct,
     createProduct,
     updateProduct,
+    reorderProducts,
     createProductReview,
     getSearchSuggestions,
 };
