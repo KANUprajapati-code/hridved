@@ -256,6 +256,14 @@ const updateProduct = async (req, res) => {
     }
 };
 
+const sanitizeReviewImages = (images) => {
+    if (!Array.isArray(images)) return [];
+    return images
+        .map((img) => (typeof img === 'string' ? img.trim() : ''))
+        .filter(Boolean)
+        .slice(0, 5);
+};
+
 const recalculateProductRating = (product) => {
     product.numReviews = product.reviews.length;
     if (product.numReviews === 0) {
@@ -270,7 +278,7 @@ const recalculateProductRating = (product) => {
 // @route   POST /api/products/:id/reviews
 // @access  Private
 const createProductReview = async (req, res) => {
-    const { rating, comment, location } = req.body;
+    const { rating, comment, location, images } = req.body;
 
     const product = await Product.findById(req.params.id);
 
@@ -290,6 +298,7 @@ const createProductReview = async (req, res) => {
             location: location ? String(location).trim() : '',
             rating: clampedRating,
             comment: String(comment || '').trim(),
+            images: sanitizeReviewImages(images),
             isVerified: true,
             isAdminAdded: false,
             reviewDate: new Date(),
@@ -323,7 +332,7 @@ const getAllProductsReviewsAdmin = async (req, res) => {
 // @route   POST /api/products/:id/reviews/admin
 // @access  Private/Admin
 const addAdminProductReview = async (req, res) => {
-    const { name, rating, comment, location, reviewDate, isVerified } = req.body;
+    const { name, rating, comment, location, reviewDate, isVerified, images } = req.body;
 
     if (!name || !String(name).trim()) {
         res.status(400);
@@ -348,6 +357,7 @@ const addAdminProductReview = async (req, res) => {
         location: location ? String(location).trim() : '',
         rating: Math.min(5, Math.max(1, Number(rating) || 5)),
         comment: String(comment).trim(),
+        images: sanitizeReviewImages(images),
         isVerified: isVerified !== false,
         isAdminAdded: true,
         reviewDate: safeDate,
