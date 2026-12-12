@@ -46,13 +46,22 @@ const getProducts = async (req, res) => {
     }
 
     if (req.query.concern) {
-        const concerns = req.query.concern.split(',');
-        andConditions.push({
-            $or: [
-                { concerns: { $in: concerns } },
-                { concern: { $in: concerns } }
-            ]
-        });
+        const concerns = req.query.concern.split(',').map(c => c.trim()).filter(Boolean);
+        if (concerns.length > 0) {
+            const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const concernRegexes = concerns.map((c) => {
+                const base = c.split('(')[0].trim();
+                return new RegExp(`^${escapeRegex(base)}`, 'i');
+            });
+            andConditions.push({
+                $or: [
+                    { concerns: { $in: concerns } },
+                    { concern: { $in: concerns } },
+                    { concerns: { $in: concernRegexes } },
+                    { concern: { $in: concernRegexes } }
+                ]
+            });
+        }
     }
 
     // Price filtering
