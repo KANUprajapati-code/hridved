@@ -9,7 +9,7 @@ import { matchProductVariant } from '../utils/variantHelper.js';
 // @access  Private
 const getCart = async (req, res) => {
     try {
-        let cart = await Cart.findOne({ user: req.user._id });
+        let cart = await Cart.findOne({ user: req.user._id }).lean();
 
         if (!cart) {
             cart = await Cart.create({ user: req.user._id, cartItems: [] });
@@ -85,57 +85,34 @@ const addToCart = async (req, res) => {
     }
 };
 
-// @desc    Remove item from cart
+// @desc    Remove item from cart (single atomic DB operation for instant response)
 // @route   DELETE /api/cart/:id
 // @access  Private
 const removeFromCart = async (req, res) => {
     try {
         const idToRemove = String(req.params.id);
+        const isObjectId = mongoose.Types.ObjectId.isValid(idToRemove);
 
-        let cart = await Cart.findOne({ user: req.user._id });
+        const pullQuery = isObjectId
+            ? {
+                $or: [
+                    { product: new mongoose.Types.ObjectId(idToRemove) },
+                    { _id: new mongoose.Types.ObjectId(idToRemove) }
+                ]
+            }
+            : { product: idToRemove };
 
-        if (!cart) {
-            return res.json({ cartItems: [] });
-        }
+        const updatedCart = await Cart.findOneAndUpdate(
+            { user: req.user._id },
+            { $pull: { cartItems: pullQuery } },
+            { new: true }
+        ).lean();
 
-        // Filter out item by product ID or subdocument _id
-        const initialLength = cart.cartItems.length;
-        cart.cartItems = cart.cartItems.filter(
-            (x) => String(x.product) !== idToRemove && String(x._id) !== idToRemove
-        );
-
-        if (cart.cartItems.length !== initialLength) {
-            await cart.save();
-        }
-
-        return res.json(cart);
+        return res.json(updatedCart || { cartItems: [] });
     } catch (error) {
-        console.error('Error in removeFromCart, attempting atomic pull:', error);
-        try {
-            const idToRemove = String(req.params.id);
-            const isObjectId = mongoose.Types.ObjectId.isValid(idToRemove);
-
-            const pullQuery = isObjectId
-                ? {
-                    $or: [
-                        { product: new mongoose.Types.ObjectId(idToRemove) },
-                        { _id: new mongoose.Types.ObjectId(idToRemove) }
-                    ]
-                }
-                : { product: idToRemove };
-
-            const updatedCart = await Cart.findOneAndUpdate(
-                { user: req.user._id },
-                { $pull: { cartItems: pullQuery } },
-                { new: true }
-            );
-
-            return res.json(updatedCart || { cartItems: [] });
-        } catch (innerError) {
-            console.error('Final fallback in removeFromCart:', innerError);
-            const safeCart = await Cart.findOne({ user: req.user._id }).lean();
-            return res.json(safeCart || { cartItems: [] });
-        }
+        console.error('Error in removeFromCart:', error);
+        const safeCart = await Cart.findOne({ user: req.user._id }).lean().catch(() => null);
+        return res.json(safeCart || { cartItems: [] });
     }
 };
 
@@ -144,11 +121,11 @@ const removeFromCart = async (req, res) => {
 // @access  Private
 const clearCart = async (req, res) => {
     try {
-        let cart = await Cart.findOneAndUpdate(
+        const cart = await Cart.findOneAndUpdate(
             { user: req.user._id },
             { $set: { cartItems: [] } },
             { new: true, upsert: true }
-        );
+        ).lean();
         res.json(cart);
     } catch (error) {
         console.error('Error in clearCart:', error);
